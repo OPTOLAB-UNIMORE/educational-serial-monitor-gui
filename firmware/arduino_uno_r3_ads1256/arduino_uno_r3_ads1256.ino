@@ -1,72 +1,56 @@
 /*
-  Arduino Uno R3 + ADS1256 firmware for the Educational Serial GUI.
+  Arduino Uno R3 + ADS1256 per Educational Serial GUI
 
-  Collegamenti:
-    ADS1256 CS   -> Arduino D10
-    ADS1256 DRDY -> Arduino D9
-    ADS1256 RST  -> Arduino D8
-    ADS1256 DIN  -> Arduino D11 / MOSI
-    ADS1256 DOUT -> Arduino D12 / MISO
-    ADS1256 SCLK -> Arduino D13 / SCK
-    ADS1256 GND  -> Arduino GND
+  Collegamenti minimi:
+    ADS1256 CS   -> D10
+    ADS1256 DRDY -> D9
+    ADS1256 RST  -> D8
+    ADS1256 DIN  -> D11 / MOSI
+    ADS1256 DOUT -> D12 / MISO
+    ADS1256 SCLK -> D13 / SCK
+    ADS1256 GND  -> GND Arduino
 
-  Ingressi:
-    La GUI mostra ADS1..ADS8.
-    Nel firmware questi diventano SET_PIN 0..7.
-    SET_PIN 0 legge ADS1256 AIN0, SET_PIN 7 legge ADS1256 AIN7.
-    Il riferimento negativo e' AINCOM.
+  La GUI mostra ADS1..ADS8.
+  Il firmware riceve SET_PIN 0..7:
+    SET_PIN 0 -> ADS1 -> AIN0
+    SET_PIN 7 -> ADS8 -> AIN7
+  Tutte le letture sono single-ended: AINx positivo, AINCOM negativo.
 
-  Protocollo seriale accettato dalla GUI:
-    START                  avvia l'invio periodico di campioni
-    STOP                   ferma l'invio periodico
-    SET_PERIOD <ms>        imposta il periodo di campionamento GUI
-    SET_RESOLUTION <8..24> imposta quanti bit riportare nel campo raw
-    SET_PIN <0..7>         seleziona ADS1..ADS8
-    ADS_TEST_READ          legge registri ADS1256 e un campione
-    ADS_TEST_WRITE         verifica scrittura/lettura del registro DRATE
-    STATUS                 stampa lo stato del firmware
+  Comandi seriali:
+    START
+    STOP
+    SET_PERIOD <10..10000>
+    SET_RESOLUTION <8..24>
+    SET_PIN <0..7>
+    ADS_TEST_READ
+    ADS_TEST_WRITE
+    STATUS
 
-  Nota sulla risoluzione:
-    L'ADS1256 converte sempre a 24 bit. Il comando SET_RESOLUTION non cambia
-    l'hardware: scala solo il campo raw per lezioni o confronti. Il campo
-    raw24 resta sempre il dato originale a 24 bit.
+  Nota didattica:
+    L'ADS1256 converte sempre a 24 bit. SET_RESOLUTION non cambia il chip:
+    serve solo a scalare il campo "raw" inviato alla GUI. Il campo "raw24"
+    resta sempre la lettura originale a 24 bit.
 
-  Nota sulla tensione:
-    A PGA=1 il fondo scala differenziale dell'ADS1256 e' +/- 2*VREF.
-    Con VREF=2.5 V, un ingresso single-ended rispetto ad AINCOM=GND va
-    circa da 0 a 5 V nella meta' positiva del convertitore bipolare.
+  Conversione in volt:
+    a PGA=1 il range differenziale e' +/- 2*VREF.
+    Con VREF=2.5 V, raw24=8388607 corrisponde a circa +5 V.
 */
 
 #include <SPI.h>
 
-// ---------------------------------------------------------------------------
-// Configurazione generale
-// ---------------------------------------------------------------------------
-
-const unsigned long SERIAL_BAUD_RATE = 115200;
+// ------------------------- Pin e parametri base ---------------------------
 
 const int PIN_CS = 10;
 const int PIN_DRDY = 9;
 const int PIN_RST = 8;
 
+const unsigned long SERIAL_BAUD_RATE = 115200;
+const unsigned long DRDY_TIMEOUT_MS = 1000;
+
 const float ADS1256_VREF = 2.5;
 const byte ADS1256_PGA = 1;
 
-const byte DEFAULT_ADS_CHANNEL = 0;
-const unsigned int DEFAULT_SAMPLE_PERIOD_MS = 100;
-const byte DEFAULT_RESOLUTION_BITS = 24;
-
-const unsigned int MIN_SAMPLE_PERIOD_MS = 10;
-const unsigned int MAX_SAMPLE_PERIOD_MS = 10000;
-const byte MIN_RESOLUTION_BITS = 8;
-const byte MAX_RESOLUTION_BITS = 24;
-
-const byte DEFAULT_ADS_SPI_MODE = SPI_MODE1;
-const unsigned long ADS_DRDY_TIMEOUT_MS = 1000;
-
-// ---------------------------------------------------------------------------
-// Comandi e registri ADS1256
-// ---------------------------------------------------------------------------
+// ------------------------- Comandi ADS1256 --------------------------------
 
 #define CMD_WAKEUP  0x00
 #define CMD_RDATA   0x01
@@ -81,21 +65,19 @@ const unsigned long ADS_DRDY_TIMEOUT_MS = 1000;
 #define REG_ADCON  0x02
 #define REG_DRATE  0x03
 
-// ---------------------------------------------------------------------------
-// Stato del firmware
-// ---------------------------------------------------------------------------
+// ------------------------- Stato del programma ----------------------------
 
-byte adsChannel = DEFAULT_ADS_CHANNEL;
-unsigned int samplePeriodMs = DEFAULT_SAMPLE_PERIOD_MS;
-byte resolutionBits = DEFAULT_RESOLUTION_BITS;
-bool acquisitionEnabled = false;
+byte adsChannel = 0;                  // 0..7 = AIN0..AIN7
+byte resolutionBits = 24;             // 8..24, solo per scalare raw
+byte adsSpiMode = SPI_MODE1;          // molti moduli ADS1256 usano MODE1
+
+unsigned int samplePeriodMs = 100;
 unsigned long lastSampleTimeMs = 0;
-String commandBuffer = "";
-byte adsSpiMode = DEFAULT_ADS_SPI_MODE;
 
-// ---------------------------------------------------------------------------
-// Arduino entry points
-// ---------------------------------------------------------------------------
+bool acquisitionEnabled = false;
+String commandBuffer = "";
+
+// ------------------------- Setup e loop -----------------------------------
 
 void setup() {
   Serial.begin(SERIAL_BAUD_RATE);
@@ -103,15 +85,27 @@ void setup() {
   pinMode(PIN_CS, OUTPUT);
   pinMode(PIN_RST, OUTPUT);
   pinMode(PIN_DRDY, INPUT);
-  csHigh();
+  digitalWrite(PIN_CS, HIGH);
 
   SPI.begin();
 
-  resetADS1256();
+  // Reset hardware: porta RST basso e poi alto.
+  digitalWrite(PIN_RST, HIGH);
+  delay(10);
+  digitalWrite(PIN_RST, LOW);
+  delay(10);
+  digitalWrite(PIN_RST, HIGH);
+  delay(100);
+
+  sendAdsCommand(CMD_RESET);
+  delay(10);
+
   detectSpiMode();
   configureADS1256();
 
-  printInfo();
+  Serial.println("INFO Arduino Uno R3 ADS1256 analog read");
+  Serial.println("INFO Commands: START, STOP, SET_PERIOD <ms>, SET_RESOLUTION <8..24>, SET_PIN <0..7>, ADS_TEST_READ, ADS_TEST_WRITE, STATUS");
+  Serial.println("INFO GUI ADS1..ADS8 map to ADS1256 AIN0..AIN7 with AINCOM as negative input");
   printStatus();
 }
 
@@ -124,9 +118,7 @@ void loop() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Lettura e gestione comandi seriali
-// ---------------------------------------------------------------------------
+// ------------------------- Protocollo seriale GUI -------------------------
 
 void readSerialCommands() {
   while (Serial.available() > 0) {
@@ -146,7 +138,6 @@ void readSerialCommands() {
 void processCommand(String command) {
   command.trim();
   command.toUpperCase();
-  command = normalizeCommand(command);
 
   if (command == "START") {
     acquisitionEnabled = true;
@@ -162,9 +153,9 @@ void processCommand(String command) {
   } else if (command.startsWith("SET_PIN ")) {
     setAdsChannel(command.substring(8).toInt());
   } else if (command == "ADS_TEST_READ") {
-    testAdsRead();
+    testRead();
   } else if (command == "ADS_TEST_WRITE") {
-    testAdsWrite();
+    testWrite();
   } else if (command == "STATUS") {
     printStatus();
   } else {
@@ -173,62 +164,27 @@ void processCommand(String command) {
   }
 }
 
-String normalizeCommand(String command) {
-  /*
-    La GUI stampa nel terminale righe tipo "TX 12:34:56 | START".
-    Questa funzione rende il firmware tollerante: se nella stringa compare
-    un comando valido, usa solo quella parte.
-  */
-  if (command.indexOf("SET_RESOLUTION ") >= 0) {
-    return command.substring(command.indexOf("SET_RESOLUTION "));
-  }
-  if (command.indexOf("SET_PERIOD ") >= 0) {
-    return command.substring(command.indexOf("SET_PERIOD "));
-  }
-  if (command.indexOf("SET_PIN ") >= 0) {
-    return command.substring(command.indexOf("SET_PIN "));
-  }
-  if (command.indexOf("ADS_TEST_READ") >= 0) {
-    return "ADS_TEST_READ";
-  }
-  if (command.indexOf("ADS_TEST_WRITE") >= 0) {
-    return "ADS_TEST_WRITE";
-  }
-  if (command.indexOf("STATUS") >= 0) {
-    return "STATUS";
-  }
-  if (command.indexOf("START") >= 0) {
-    return "START";
-  }
-  if (command.indexOf("STOP") >= 0) {
-    return "STOP";
-  }
-  return command;
-}
-
-// ---------------------------------------------------------------------------
-// Comandi della GUI
-// ---------------------------------------------------------------------------
-
-void setSamplePeriod(long requestedPeriodMs) {
-  if (requestedPeriodMs < MIN_SAMPLE_PERIOD_MS || requestedPeriodMs > MAX_SAMPLE_PERIOD_MS) {
+void setSamplePeriod(long requestedMs) {
+  if (requestedMs < 10 || requestedMs > 10000) {
     Serial.println("ERR PERIOD_OUT_OF_RANGE");
     return;
   }
 
-  samplePeriodMs = (unsigned int)requestedPeriodMs;
+  samplePeriodMs = (unsigned int)requestedMs;
   configureDataRate();
+
   Serial.print("ACK SET_PERIOD ");
   Serial.println(samplePeriodMs);
 }
 
 void setResolution(long requestedBits) {
-  if (requestedBits < MIN_RESOLUTION_BITS || requestedBits > MAX_RESOLUTION_BITS) {
+  if (requestedBits < 8 || requestedBits > 24) {
     Serial.println("ERR RESOLUTION_OUT_OF_RANGE");
     return;
   }
 
   resolutionBits = (byte)requestedBits;
+
   Serial.print("ACK SET_RESOLUTION ");
   Serial.println(resolutionBits);
 }
@@ -241,73 +197,28 @@ void setAdsChannel(long requestedChannel) {
 
   adsChannel = (byte)requestedChannel;
   selectAdsChannel(adsChannel);
+
   Serial.print("ACK SET_PIN ADS");
   Serial.println(adsChannel + 1);
 }
 
-void testAdsRead() {
-  detectSpiMode();
-
-  byte statusReg = readRegister(REG_STATUS);
-  byte muxReg = readRegister(REG_MUX);
-  byte adconReg = readRegister(REG_ADCON);
-  byte drateReg = readRegister(REG_DRATE);
-  long raw24 = readADS1256();
-
-  if (looksLikeMissingAds(statusReg, muxReg, adconReg, drateReg)) {
-    Serial.print("ERR ADS_TEST_READ ");
-  } else {
-    Serial.print("ACK ADS_TEST_READ ");
-  }
-
-  printSpiMode();
-  printRegister(" status=0x", statusReg);
-  printRegister(" mux=0x", muxReg);
-  printRegister(" adcon=0x", adconReg);
-  printRegister(" drate=0x", drateReg);
-  Serial.print(" raw24=");
-  Serial.println(raw24);
-}
-
-void testAdsWrite() {
-  /*
-    Test reale di comunicazione SPI: scrive due valori noti in DRATE e li
-    rilegge. Se MISO resta a zero o scollegato, ok=0.
-  */
-  detectSpiMode();
-
-  const byte testValueA = 0x23;
-  const byte testValueB = 0x82;
-  byte oldDrate = readRegister(REG_DRATE);
-
-  writeRegister(REG_DRATE, testValueA);
-  byte readbackA = readRegister(REG_DRATE);
-  writeRegister(REG_DRATE, testValueB);
-  byte readbackB = readRegister(REG_DRATE);
-
-  configureDataRate();
-
-  bool ok = readbackA == testValueA && readbackB == testValueB;
-  Serial.print(ok ? "ACK ADS_TEST_WRITE " : "ERR ADS_TEST_WRITE ");
-  printSpiMode();
-  printRegister(" drate_before=0x", oldDrate);
-  printRegister(" wrote_a=0x", testValueA);
-  printRegister(" read_a=0x", readbackA);
-  printRegister(" wrote_b=0x", testValueB);
-  printRegister(" read_b=0x", readbackB);
-  Serial.print(" ok=");
-  Serial.println(ok ? 1 : 0);
-}
+// ------------------------- Campionamento ----------------------------------
 
 void sendSample() {
   long raw24 = readADS1256();
-  long rawScaled = scaleRawToResolution(raw24);
-  float voltage = raw24ToVoltage(raw24);
+
+  // Scala solo il valore didattico "raw"; non tocca il valore fisico.
+  long raw = raw24;
+  if (resolutionBits < 24) {
+    raw = raw24 / (1L << (24 - resolutionBits));
+  }
+
+  float voltage = (2.0 * ADS1256_VREF * raw24) / (8388607.0 * ADS1256_PGA);
 
   Serial.print("DATA t_ms=");
   Serial.print(millis());
   Serial.print(" raw=");
-  Serial.print(rawScaled);
+  Serial.print(raw);
   Serial.print(" raw24=");
   Serial.print(raw24);
   Serial.print(" value=");
@@ -318,199 +229,194 @@ void sendSample() {
   Serial.println(adsChannel + 1);
 }
 
-// ---------------------------------------------------------------------------
-// Configurazione ADS1256
-// ---------------------------------------------------------------------------
-
-void resetADS1256() {
-  digitalWrite(PIN_RST, HIGH);
-  delay(10);
-  digitalWrite(PIN_RST, LOW);
-  delay(10);
-  digitalWrite(PIN_RST, HIGH);
-  delay(100);
-
-  sendCommand(CMD_RESET);
-  delay(10);
-}
-
-void configureADS1256() {
-  writeRegister(REG_STATUS, 0x01); // MSB first, input buffer spento.
-  writeRegister(REG_ADCON, 0x00);  // Clock out spento, sensor detect spento, PGA=1.
-  selectAdsChannel(adsChannel);
-  configureDataRate();
-}
-
-void configureDataRate() {
-  writeRegister(REG_DRATE, dataRateCodeForPeriod(samplePeriodMs));
-  sendCommand(CMD_SELFCAL);
-  waitDRDY(ADS_DRDY_TIMEOUT_MS);
-}
-
-byte dataRateCodeForPeriod(unsigned int periodMs) {
-  /*
-    Il periodo GUI e' il ritmo con cui Arduino stampa i campioni.
-    Qui scegliamo anche un data-rate ADS1256 coerente, senza inseguire
-    tutte le possibili velocita' del chip.
-  */
-  if (periodMs >= 200) {
-    return 0x13; // 5 SPS
-  }
-  if (periodMs >= 100) {
-    return 0x23; // 10 SPS
-  }
-  if (periodMs >= 34) {
-    return 0x63; // 30 SPS
-  }
-  if (periodMs >= 17) {
-    return 0x72; // 60 SPS
-  }
-  return 0x82; // 100 SPS
-}
-
-void selectAdsChannel(byte channel) {
-  // MUX: nibble alto = ingresso positivo, nibble basso = AINCOM.
-  writeRegister(REG_MUX, (channel << 4) | 0x08);
-  sendCommand(CMD_SYNC);
-  sendCommand(CMD_WAKEUP);
-}
-
-// ---------------------------------------------------------------------------
-// Letture ADS1256 e accesso SPI
-// ---------------------------------------------------------------------------
-
 long readADS1256() {
-  if (!waitDRDY(ADS_DRDY_TIMEOUT_MS)) {
+  // DRDY basso significa: nuova conversione pronta.
+  if (!waitDRDY()) {
     Serial.println("ERR ADS_DRDY_TIMEOUT");
     return 0;
   }
 
-  beginAdsTransaction();
-  csLow();
+  SPI.beginTransaction(SPISettings(100000, MSBFIRST, adsSpiMode));
+  digitalWrite(PIN_CS, LOW);
   SPI.transfer(CMD_RDATA);
-  adsDelay();
+  delayMicroseconds(10);
 
   unsigned long b0 = SPI.transfer(0xFF);
   unsigned long b1 = SPI.transfer(0xFF);
   unsigned long b2 = SPI.transfer(0xFF);
-  csHigh();
+  digitalWrite(PIN_CS, HIGH);
   SPI.endTransaction();
 
+  // L'ADS1256 restituisce un numero signed a 24 bit in complemento a due.
   long value = (b0 << 16) | (b1 << 8) | b2;
   if (value & 0x800000) {
-    value |= 0xFF000000; // Estensione del segno da 24 a 32 bit.
+    value |= 0xFF000000; // Estensione del segno a 32 bit.
   }
   return value;
 }
 
+// ------------------------- Configurazione ADS1256 -------------------------
+
+void configureADS1256() {
+  // STATUS=0x01: ordine MSB first, buffer di ingresso disabilitato.
+  writeRegister(REG_STATUS, 0x01);
+
+  // ADCON=0x00: PGA=1. Questa scelta mantiene il range +/- 2*VREF.
+  writeRegister(REG_ADCON, 0x00);
+
+  selectAdsChannel(adsChannel);
+  configureDataRate();
+}
+
+void selectAdsChannel(byte channel) {
+  // Registro MUX: nibble alto = AIN positivo, nibble basso = AIN negativo.
+  // 0x08 seleziona AINCOM come ingresso negativo.
+  writeRegister(REG_MUX, (channel << 4) | 0x08);
+
+  // Dopo il cambio canale, SYNC/WAKEUP fa ripartire la conversione.
+  sendAdsCommand(CMD_SYNC);
+  sendAdsCommand(CMD_WAKEUP);
+}
+
+void configureDataRate() {
+  writeRegister(REG_DRATE, dataRateCodeForPeriod(samplePeriodMs));
+
+  // SELFCAL ricalibra offset/gain interni dopo una variazione di setup.
+  sendAdsCommand(CMD_SELFCAL);
+  waitDRDY();
+}
+
+byte dataRateCodeForPeriod(unsigned int periodMs) {
+  // Scelta volutamente semplice: pochi data-rate ADS coerenti col periodo GUI.
+  if (periodMs >= 200) return 0x13; // 5 SPS
+  if (periodMs >= 100) return 0x23; // 10 SPS
+  if (periodMs >= 34) return 0x63;  // 30 SPS
+  if (periodMs >= 17) return 0x72;  // 60 SPS
+  return 0x82;                      // 100 SPS
+}
+
+// ------------------------- Test didattici ---------------------------------
+
+void testRead() {
+  detectSpiMode();
+
+  byte statusReg = readRegister(REG_STATUS);
+  byte muxReg = readRegister(REG_MUX);
+  byte adconReg = readRegister(REG_ADCON);
+  byte drateReg = readRegister(REG_DRATE);
+  long raw24 = readADS1256();
+
+  // Tutti zeri spesso significa MISO scollegato, CS errato o ADS non alimentato.
+  bool missing = statusReg == 0 && muxReg == 0 && adconReg == 0 && drateReg == 0;
+  Serial.print(missing ? "ERR ADS_TEST_READ " : "ACK ADS_TEST_READ ");
+  Serial.print("spi_mode=");
+  Serial.print(adsSpiMode == SPI_MODE1 ? 1 : 0);
+  Serial.print(" status=0x");
+  printHexByte(statusReg);
+  Serial.print(" mux=0x");
+  printHexByte(muxReg);
+  Serial.print(" adcon=0x");
+  printHexByte(adconReg);
+  Serial.print(" drate=0x");
+  printHexByte(drateReg);
+  Serial.print(" raw24=");
+  Serial.println(raw24);
+}
+
+void testWrite() {
+  detectSpiMode();
+
+  byte oldDrate = readRegister(REG_DRATE);
+
+  // Scrivo due valori noti e li rileggo: e' il test SPI piu' immediato.
+  writeRegister(REG_DRATE, 0x23);
+  byte readA = readRegister(REG_DRATE);
+  writeRegister(REG_DRATE, 0x82);
+  byte readB = readRegister(REG_DRATE);
+
+  configureDataRate();
+
+  bool ok = readA == 0x23 && readB == 0x82;
+  Serial.print(ok ? "ACK ADS_TEST_WRITE " : "ERR ADS_TEST_WRITE ");
+  Serial.print("spi_mode=");
+  Serial.print(adsSpiMode == SPI_MODE1 ? 1 : 0);
+  Serial.print(" drate_before=0x");
+  printHexByte(oldDrate);
+  Serial.print(" wrote_a=0x23 read_a=0x");
+  printHexByte(readA);
+  Serial.print(" wrote_b=0x82 read_b=0x");
+  printHexByte(readB);
+  Serial.print(" ok=");
+  Serial.println(ok ? 1 : 0);
+}
+
+// ------------------------- SPI di basso livello ---------------------------
+
 byte readRegister(byte reg) {
-  beginAdsTransaction();
-  csLow();
+  SPI.beginTransaction(SPISettings(100000, MSBFIRST, adsSpiMode));
+  digitalWrite(PIN_CS, LOW);
   SPI.transfer(CMD_RREG | reg);
-  SPI.transfer(0x00);
-  adsDelay();
+  SPI.transfer(0x00); // Numero di registri da leggere meno 1: qui leggiamo 1.
+  delayMicroseconds(10);
   byte value = SPI.transfer(0xFF);
-  csHigh();
+  digitalWrite(PIN_CS, HIGH);
   SPI.endTransaction();
   return value;
 }
 
 void writeRegister(byte reg, byte value) {
-  beginAdsTransaction();
-  csLow();
+  SPI.beginTransaction(SPISettings(100000, MSBFIRST, adsSpiMode));
+  digitalWrite(PIN_CS, LOW);
   SPI.transfer(CMD_WREG | reg);
-  SPI.transfer(0x00);
+  SPI.transfer(0x00); // Numero di registri da scrivere meno 1: qui scriviamo 1.
   SPI.transfer(value);
-  adsDelay();
-  csHigh();
+  delayMicroseconds(10);
+  digitalWrite(PIN_CS, HIGH);
   SPI.endTransaction();
 }
 
-void sendCommand(byte command) {
-  beginAdsTransaction();
-  csLow();
+void sendAdsCommand(byte command) {
+  SPI.beginTransaction(SPISettings(100000, MSBFIRST, adsSpiMode));
+  digitalWrite(PIN_CS, LOW);
   SPI.transfer(command);
-  adsDelay();
-  csHigh();
+  delayMicroseconds(10);
+  digitalWrite(PIN_CS, HIGH);
   SPI.endTransaction();
 }
 
-bool waitDRDY(unsigned long timeoutMs) {
-  unsigned long t0 = millis();
+bool waitDRDY() {
+  unsigned long startMs = millis();
   while (digitalRead(PIN_DRDY) == HIGH) {
-    if (millis() - t0 > timeoutMs) {
+    if (millis() - startMs > DRDY_TIMEOUT_MS) {
       return false;
     }
   }
   return true;
 }
 
-void beginAdsTransaction() {
-  SPI.beginTransaction(SPISettings(100000, MSBFIRST, adsSpiMode));
-}
-
 void detectSpiMode() {
+  // Alcuni moduli ADS1256 lavorano in MODE1, altri esempi online usano MODE0.
+  // Provo entrambi scrivendo/rileggendo DRATE.
   adsSpiMode = SPI_MODE1;
-  if (probeSpiMode(SPI_MODE1)) {
-    return;
-  }
+  if (probeSpiMode()) return;
 
-  if (probeSpiMode(SPI_MODE0)) {
-    adsSpiMode = SPI_MODE0;
-  }
+  adsSpiMode = SPI_MODE0;
+  if (probeSpiMode()) return;
+
+  adsSpiMode = SPI_MODE1; // fallback: mantiene il default dichiarato sopra.
 }
 
-bool probeSpiMode(byte mode) {
-  adsSpiMode = mode;
-
+bool probeSpiMode() {
   writeRegister(REG_DRATE, 0x23);
-  byte readbackA = readRegister(REG_DRATE);
+  byte readA = readRegister(REG_DRATE);
   writeRegister(REG_DRATE, 0x82);
-  byte readbackB = readRegister(REG_DRATE);
+  byte readB = readRegister(REG_DRATE);
   writeRegister(REG_DRATE, dataRateCodeForPeriod(samplePeriodMs));
 
-  return readbackA == 0x23 && readbackB == 0x82;
+  return readA == 0x23 && readB == 0x82;
 }
 
-bool looksLikeMissingAds(byte statusReg, byte muxReg, byte adconReg, byte drateReg) {
-  return statusReg == 0x00 && muxReg == 0x00 && adconReg == 0x00 && drateReg == 0x00;
-}
-
-void csLow() {
-  digitalWrite(PIN_CS, LOW);
-}
-
-void csHigh() {
-  digitalWrite(PIN_CS, HIGH);
-}
-
-void adsDelay() {
-  delayMicroseconds(10);
-}
-
-// ---------------------------------------------------------------------------
-// Conversioni numeriche e messaggi di stato
-// ---------------------------------------------------------------------------
-
-long scaleRawToResolution(long raw24) {
-  if (resolutionBits >= 24) {
-    return raw24;
-  }
-
-  byte shiftBits = 24 - resolutionBits;
-  long divisor = 1L << shiftBits;
-  return raw24 / divisor;
-}
-
-float raw24ToVoltage(long raw24) {
-  return (2.0 * ADS1256_VREF * raw24) / (8388607.0 * ADS1256_PGA);
-}
-
-void printInfo() {
-  Serial.println("INFO Arduino Uno R3 ADS1256 analog read");
-  Serial.println("INFO Commands: START, STOP, SET_PERIOD <ms>, SET_RESOLUTION <8..24>, SET_PIN <0..7>, ADS_TEST_READ, ADS_TEST_WRITE, STATUS");
-  Serial.println("INFO GUI ADS1..ADS8 map to ADS1256 AIN0..AIN7 with AINCOM as negative input");
-}
+// ------------------------- Messaggi utili ---------------------------------
 
 void printStatus() {
   Serial.print("STATUS running=");
@@ -521,25 +427,14 @@ void printStatus() {
   Serial.print(resolutionBits);
   Serial.print(" pin=ADS");
   Serial.print(adsChannel + 1);
-  Serial.print(" ");
-  printSpiMode();
-  printRegister(" drate=0x", readRegister(REG_DRATE));
+  Serial.print(" spi_mode=");
+  Serial.print(adsSpiMode == SPI_MODE1 ? 1 : 0);
+  Serial.print(" drate=0x");
+  printHexByte(readRegister(REG_DRATE));
   Serial.println();
 }
 
-void printSpiMode() {
-  Serial.print("spi_mode=");
-  Serial.print(adsSpiMode == SPI_MODE1 ? 1 : 0);
-}
-
-void printRegister(const char *label, byte value) {
-  Serial.print(label);
-  printHexByte(value);
-}
-
 void printHexByte(byte value) {
-  if (value < 16) {
-    Serial.print("0");
-  }
+  if (value < 16) Serial.print("0");
   Serial.print(value, HEX);
 }
