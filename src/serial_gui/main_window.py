@@ -105,6 +105,7 @@ class MainWindow(QMainWindow):
         self.real_analog_action = QAction("Firmware: real analog read", self)
         self.command_demo_action = QAction("Firmware: command demo", self)
         self.xiao_esp32s3_action = QAction("Firmware: XIAO ESP32S3 A3 read", self)
+        self.ads1256_uno_action = QAction("Firmware: Arduino Uno R3 + ADS1256", self)
 
     def _create_menu_bar(self):
         """Create an example menu bar with both connected and placeholder items."""
@@ -124,6 +125,7 @@ class MainWindow(QMainWindow):
         firmware_menu.addAction(self.real_analog_action)
         firmware_menu.addAction(self.command_demo_action)
         firmware_menu.addAction(self.xiao_esp32s3_action)
+        firmware_menu.addAction(self.ads1256_uno_action)
         tools_menu.addSeparator()
         tools_menu.addAction("Example calibration")
         tools_menu.addAction("Example device settings")
@@ -200,20 +202,28 @@ class MainWindow(QMainWindow):
         self.analog_pin_combo = QComboBox()
         self.analog_pin_combo.addItems(["A0", "A1", "A2", "A3", "A4", "A5"])
 
+        self.ads1256_check = QCheckBox("ADS1256 connected")
+        self.ads1256_test_read_button = QPushButton("Test read")
+        self.ads1256_test_write_button = QPushButton("Test write")
         self.apply_sampling_button = QPushButton("Apply sampling")
         self.apply_resolution_button = QPushButton("Apply resolution")
         self.apply_pin_button = QPushButton("Apply pin")
+        self.resolution_label = QLabel("Resolution (8 - 14 bit):")
+        self.analog_input_label = QLabel("Analog input (A0 - A5):")
 
         acquisition_layout.addWidget(self.start_button, 0, 0)
         acquisition_layout.addWidget(self.stop_button, 0, 1)
         acquisition_layout.addWidget(self.status_button, 0, 2)
+        acquisition_layout.addWidget(self.ads1256_check, 0, 3)
+        acquisition_layout.addWidget(self.ads1256_test_read_button, 0, 4)
+        acquisition_layout.addWidget(self.ads1256_test_write_button, 0, 5)
         acquisition_layout.addWidget(QLabel("Sampling time (10 - 10000 ms):"), 1, 0)
         acquisition_layout.addWidget(self.sample_period_spin, 1, 1)
         acquisition_layout.addWidget(self.apply_sampling_button, 1, 2)
-        acquisition_layout.addWidget(QLabel("Resolution (8 - 14 bit):"), 2, 0)
+        acquisition_layout.addWidget(self.resolution_label, 2, 0)
         acquisition_layout.addWidget(self.resolution_combo, 2, 1)
         acquisition_layout.addWidget(self.apply_resolution_button, 2, 2)
-        acquisition_layout.addWidget(QLabel("Analog input (A0 - A5):"), 3, 0)
+        acquisition_layout.addWidget(self.analog_input_label, 3, 0)
         acquisition_layout.addWidget(self.analog_pin_combo, 3, 1)
         acquisition_layout.addWidget(self.apply_pin_button, 3, 2)
         acquisition_layout.setColumnStretch(3, 1)
@@ -481,12 +491,21 @@ class MainWindow(QMainWindow):
                 "firmware/xiao_esp32s3_a3_analog_read/xiao_esp32s3_a3_analog_read.ino",
             )
         )
+        self.ads1256_uno_action.triggered.connect(
+            lambda: self._show_firmware_path(
+                "Arduino Uno R3 + ADS1256",
+                "firmware/arduino_uno_r3_ads1256/arduino_uno_r3_ads1256.ino",
+            )
+        )
 
         self.refresh_button.clicked.connect(self._refresh_ports)
         self.connect_button.clicked.connect(self._toggle_connection)
         self.start_button.clicked.connect(lambda: self._send_protocol_command("START"))
         self.stop_button.clicked.connect(lambda: self._send_protocol_command("STOP"))
         self.status_button.clicked.connect(lambda: self._send_protocol_command("STATUS"))
+        self.ads1256_check.toggled.connect(self._handle_ads1256_mode_changed)
+        self.ads1256_test_read_button.clicked.connect(lambda: self._send_protocol_command("ADS_TEST_READ"))
+        self.ads1256_test_write_button.clicked.connect(lambda: self._send_protocol_command("ADS_TEST_WRITE"))
         self.apply_sampling_button.clicked.connect(self._send_sampling_period)
         self.apply_resolution_button.clicked.connect(self._send_resolution)
         self.apply_pin_button.clicked.connect(self._send_analog_pin)
@@ -625,10 +644,15 @@ class MainWindow(QMainWindow):
             self.apply_sampling_button,
             self.apply_resolution_button,
             self.apply_pin_button,
+            self.ads1256_test_read_button,
+            self.ads1256_test_write_button,
             self.command_edit,
             self.send_button,
         ):
             widget.setEnabled(enabled)
+
+        self.ads1256_test_read_button.setEnabled(enabled and self.ads1256_check.isChecked())
+        self.ads1256_test_write_button.setEnabled(enabled and self.ads1256_check.isChecked())
 
     def _send_command(self):
         """Send a text command to the serial device."""
@@ -676,6 +700,35 @@ class MainWindow(QMainWindow):
 
         pin_index = self.analog_pin_combo.currentIndex()
         self._send_protocol_command(f"SET_PIN {pin_index}")
+
+    def _handle_ads1256_mode_changed(self, enabled):
+        """Switch GUI choices between built-in Arduino ADC inputs and ADS1256 inputs."""
+
+        current_resolution = self.resolution_combo.currentText()
+        self.resolution_combo.clear()
+        if enabled:
+            self.resolution_combo.addItems([str(bits) for bits in range(8, 25)])
+            self.resolution_combo.setCurrentText("24")
+            self.resolution_label.setText("Resolution (8 - 24 bit):")
+            self.analog_pin_combo.clear()
+            self.analog_pin_combo.addItems([f"ADS{i}" for i in range(1, 9)])
+            self.analog_input_label.setText("ADS1256 input (1 - 8):")
+            self.statusBar().showMessage("ADS1256 mode enabled", 2500)
+        else:
+            self.resolution_combo.addItems(["8", "9", "10", "11", "12", "13", "14"])
+            if self.resolution_combo.findText(current_resolution) >= 0:
+                self.resolution_combo.setCurrentText(current_resolution)
+            else:
+                self.resolution_combo.setCurrentText("12")
+            self.resolution_label.setText("Resolution (8 - 14 bit):")
+            self.analog_pin_combo.clear()
+            self.analog_pin_combo.addItems(["A0", "A1", "A2", "A3", "A4", "A5"])
+            self.analog_input_label.setText("Analog input (A0 - A5):")
+            self.statusBar().showMessage("Arduino ADC mode enabled", 2500)
+
+        serial_enabled = self.serial.isOpen() and self.serial_ready
+        self.ads1256_test_read_button.setEnabled(serial_enabled and enabled)
+        self.ads1256_test_write_button.setEnabled(serial_enabled and enabled)
 
     def _selected_line_ending(self):
         """Convert the selected line ending label to real control characters."""

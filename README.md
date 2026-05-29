@@ -22,6 +22,7 @@ giovanni.gibertoni@unimore.it
 - `firmware/arduino_real_analog_read/`: Arduino Uno R3 real analog read firmware.
 - `firmware/arduino_command_demo/`: minimal serial command demo firmware.
 - `firmware/xiao_esp32s3_a3_analog_read/`: Seeed Studio XIAO ESP32S3 firmware that reads analog pin `A3`.
+- `firmware/arduino_uno_r3_ads1256/`: Arduino Uno R3 firmware for an external ADS1256 ADC.
 - `docs/serial_protocol_example.md`: short description of the serial text protocol.
 
 Generated folders such as `.venv/`, `__pycache__/`, `build/`, and `dist/` are not part of the teaching source code.
@@ -68,6 +69,8 @@ STOP
 SET_PERIOD 500
 SET_RESOLUTION 12
 SET_PIN 3
+ADS_TEST_READ
+ADS_TEST_WRITE
 STATUS
 ```
 
@@ -93,6 +96,7 @@ firmware/arduino_uno_r3_sensor_simulator/arduino_uno_r3_sensor_simulator.ino
 firmware/arduino_real_analog_read/arduino_real_analog_read.ino
 firmware/arduino_command_demo/arduino_command_demo.ino
 firmware/xiao_esp32s3_a3_analog_read/xiao_esp32s3_a3_analog_read.ino
+firmware/arduino_uno_r3_ads1256/arduino_uno_r3_ads1256.ino
 ```
 
 Arduino Uno R3 notes:
@@ -107,6 +111,15 @@ Seeed Studio XIAO ESP32S3 notes:
 - Analog inputs are 3.3 V only. Do not apply 5 V to `A3`.
 - The sketch accepts ADC resolutions from 9 to 14 bit.
 - A sampling period of `10 ms` gives a nominal sampling rate of 100 Hz, which is suitable for many low-frequency analog signal demonstrations.
+
+Arduino Uno R3 + ADS1256 notes:
+
+- In the Terminal tab, enable `ADS1256 connected` to select inputs `ADS1` to `ADS8` and resolutions up to 24 bit.
+- GUI inputs `ADS1` to `ADS8` map to ADS1256 inputs `AIN0` to `AIN7`, with `AINCOM` as the negative input.
+- The ADS1256 always converts at 24 bit. Lower GUI resolutions are reported by scaling the 24-bit raw conversion in firmware; the plotted `value=` field remains the voltage calculated from the 24-bit conversion.
+- At `PGA=1`, the ADS1256 full-scale differential range is `+/- 2 * VREF`. With the default `VREF=2.5 V`, a single-ended input against `AINCOM=GND` maps 0 to 5 V to the positive half of the bipolar ADC range.
+- The default wiring is `CS=D10`, `DRDY=D9`, `RST=D8`, `DIN=D11`, `DOUT=D12`, and `SCLK=D13`.
+- `Test read` sends `ADS_TEST_READ`, which reads ADS1256 registers and one sample. `Test write` sends `ADS_TEST_WRITE`, which writes the current data-rate register value and reads it back.
 
 ## Live Plot And Peak Detection
 
